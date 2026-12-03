@@ -5,7 +5,7 @@ Three independent layers, so each one can be tested without network access:
 * :func:`normalize_url` - ``www.example.de`` -> ``https://www.example.de``;
 * :func:`find_impressum_link` - the Impressum/Imprint link of the home page;
 * :func:`extract_visible_text` - BeautifulSoup text without scripts/nav/footer;
-* :func:`optimize_text` - the token-budget cut (the core of Internship Task 3).
+* :func:`optimize_text` - the token-budget cut.
 
 The DeepSeek client lives in :mod:`deepseek_client`; the orchestration in
 :mod:`enrich_companies`.
@@ -23,7 +23,7 @@ from bs4 import BeautifulSoup
 
 #: Pages longer than this (visible characters) are pruned before the LLM call.
 MAX_TEXT_CHARS = 8000
-#: Rough heuristic used by the task: tokens ~= characters // 4.
+#: Rough heuristic: tokens ~= characters // 4.
 CHARS_PER_TOKEN = 4
 #: How far after the last tail anchor the text is kept by default.
 TAIL_MARGIN = 400

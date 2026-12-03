@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="Magento 2 (mock fixture for address-entry tests)">
+  <title>Kasse - QWFV Demo Shop</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    form { max-width: 640px; }
+    label { display: block; margin-top: 10px; }
+    input, select { width: 320px; padding: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Versandadresse</h1>
+  <form class="form form-shipping-address" id="co-shipping-form" action="#" method="post">
+    <label>Land
+      <select name="country_id" id="country">
+        <option value="AT">Österreich</option>
+        <option value="DE" selected>Deutschland</option>
+        <option value="CH">Schweiz</option>
+      </select>
+    </label>
+    <label>Postleitzahl
+      <input type="text" name="postcode" id="postcode">
+    </label>
+    <label>Stadt
+      <input type="text" name="city" id="city">
+    </label>
+    <label>Straße und Hausnummer
+      <input type="text" name="street[0]" id="street">
+      <input type="text" name="street[1]" id="street2">
+    </label>
+    <label>E-Mail
+      <input type="email" name="email" id="email">
+    </label>
+  </form>
+</body>
+</html>

@@ -82,7 +82,7 @@ def _clean(value: Any) -> Optional[str]:
 def parse_companies_csv(data: bytes) -> List[Dict[str, Optional[str]]]:
     """Parse companies.csv into rows ready for an upsert.
 
-    UTF-8 (a BOM is tolerated), ``;`` delimiter, ``"`` qualifier, per the task.
+    UTF-8 (a BOM is tolerated), ``;`` delimiter, ``"`` qualifier, per the CSV contract.
     ``Company Name`` is required and a header without ``Web`` means "no
     website" for every row (it is imported and later marked NO_WEBSITE by the
     enricher).  Header names are matched case-insensitively and trimmed.

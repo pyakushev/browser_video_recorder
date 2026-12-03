@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="Magento 2 (mock fixture for address-entry tests)">
+  <title>Demo Product - QWFV Demo Shop</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    form { margin-top: 16px; }
+    a.showcart { display: inline-block; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <h1>Demo Product</h1>
+  <p>Vanrobaeys 56 Lady Mix 20 kg - 24,78 €</p>
+  <form action="/checkout/cart/add" method="post">
+    <button id="product-addtocart-button" class="tocart" type="button">In den Warenkorb</button>
+  </form>
+  <a class="showcart" href="cart.html">Warenkorb</a>
+  <script>
+    document.querySelector('#product-addtocart-button').addEventListener('click', function () {
+      localStorage.setItem('mage-cache-storage', JSON.stringify({
+        cart: {
+          summary_count: 1,
+          items_count: 1,
+          subtotalAmount: 24.78,
+          items: [{name: 'Vanrobaeys 56 Lady Mix 20 kg', sku: 'demo-1'}]
+        }
+      }));
+      this.textContent = 'Hinzugefügt';
+    });
+  </script>
+</body>
+</html>

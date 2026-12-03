@@ -1,0 +1,87 @@
+{
+  "generated_at": "2026-12-03T21:21:26+00:00",
+  "started_at": "2026-12-03T21:21:02+00:00",
+  "server": "http://localhost:8000",
+  "extension": {
+    "directory": "/home/dev/projects/job_tests/playwright_automation/extensions/qwfv-integration-chrome-extension-1.0.0",
+    "manifest_version": 3,
+    "extension_id": "hehickgaimhgcombagijoafgnimepkki",
+    "source": "profile_preferences",
+    "service_worker_url": null
+  },
+  "config": {
+    "profile_dir": "/home/dev/projects/job_tests/playwright_automation/.chrome-profile",
+    "video_dir": "samples/videos",
+    "width": 1280,
+    "height": 720,
+    "letter_delay_ms": 600,
+    "autofill_timeout_s": 8.0,
+    "country": "DE",
+    "country_label": "Deutschland"
+  },
+  "count": 1,
+  "summary": {
+    "recorded": 1
+  },
+  "results": [
+    {
+      "company_name": "Samenfest",
+      "status": "recorded",
+      "db_status": 0,
+      "video_path": "samples/videos/01_Samenfest.webm",
+      "video_url": "http://localhost:8000/media/Samenfest.webm",
+      "address_source": "db",
+      "country": "DE",
+      "city_autofilled": true,
+      "city_suggestion_used": false,
+      "street_suggested": true,
+      "extension_loaded": true,
+      "extension_id": "hehickgaimhgcombagijoafgnimepkki",
+      "checkout_url": "https://samenfest.de/checkout/#shipping",
+      "error": null,
+      "details": {
+        "postcode": "79111",
+        "city": "Freiburg",
+        "street": "Erica-Sinauer-Str. 10",
+        "house_no": "10",
+        "address_source": "db",
+        "filled": [],
+        "extraction_status": null,
+        "recording_duration_s": 13.36,
+        "extension_marker": {
+          "country": null,
+          "postcode": "on",
+          "city": "on",
+          "street": "on"
+        },
+        "platform": "magento",
+        "cart": {
+          "added": true,
+          "found": true,
+          "summary_count": 1,
+          "items_count": 1,
+          "items": [
+            "Fleischtomatensamen - Piroka"
+          ],
+          "subtotal": 3.6,
+          "read_from": "https://samenfest.de/fleischtomate-piroka.html",
+          "error": null
+        },
+        "country": "DE",
+        "country_label": "Deutschland",
+        "city_autofilled": true,
+        "city_suggestion_used": false,
+        "city_match": null,
+        "street_suggested": true,
+        "street_match": "val_exact",
+        "house_separate_field": false,
+        "suggestions_seen": [
+          "Elsa-Brändström-Str., Freiburg",
+          "Endinger Str., Freiburg",
+          "Erica-Sinauer-Str., Freiburg"
+        ],
+        "warnings": []
+      }
+    }
+  ]
+}

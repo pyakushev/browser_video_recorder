@@ -1,6 +1,6 @@
-# Browser video recorder + zoom post-processing + company Impressum enrichment (Docker)
+# Browser video recorder + zoom + Impressum + QWFV address recorder (Docker)
 
-Three parts that work together:
+Four parts that work together:
 
 1. **Recorder** (`capture_video.py`, `qscript.py`): for every row of a CSV file it records a
    `.webm` video of an automated browser session (Playwright + Chromium) and can capture
@@ -11,12 +11,16 @@ Three parts that work together:
    serves both the original and the processed video.
 3. **Zoom worker** (`zoom_worker.py`, same image, ffmpeg): claims queued jobs and renders the zoom
    with `apply_zoom.py`; the processed URL is stored in PostgreSQL.
+4. **Address-entry recorder** (`capture_address_video.py`, `address_entry.py`,
+   `checkout_flow.py`): the host-side Playwright recorder. It records the Magento checkout
+   address entry with the QWFV Chrome extension (autocomplete/autofill), uploads the video
+   through the service and writes the address fields/status back to PostgreSQL.
 
 
 ## Quick start (service)
 
 ```bash
-cp env.example .env              # set DB_PASSWORD (the file is git-ignored)
+cp .env.example .env             # set DB_PASSWORD (the file is git-ignored)
 docker compose up --build        # web on http://localhost:8000, API docs on /docs
 ```
 
@@ -65,7 +69,7 @@ uses it to build the `processed_video_url` stored in PostgreSQL.
 |---|---|---|
 | `web` | built from `Dockerfile` (`python:3.12-slim`) | uvicorn with `WEB_CONCURRENCY=2` workers, runs as a non-root user, port `8000:8000`, volume `uploads:/app/uploads` |
 | `worker` | the same image (`playwright-zoom-service:local`) | `python -m zoom_worker`, no published port, volume `uploads:/app/uploads`, `init: true`, `stop_grace_period: 60s` |
-| `db` | `postgres:16` | volume `db_data:/var/lib/postgresql/data`, **no published ports** (reachable only from `web`/`worker`) |
+| `db` | `postgres:16` | volume `db_data:/var/lib/postgresql/data`, loopback port `127.0.0.1:${DB_HOST_PORT:-5432}:5432` for the host-side address recorder |
 
 `docker compose up --build` builds the image through the `web` service; `worker` and the one-off
 `enricher` (`--profile tools`) reuse the same `playwright-zoom-service:local` tag, so ffmpeg and the
@@ -82,8 +86,9 @@ Python dependencies are installed in exactly one image.
 | `MAX_UPLOAD_MB` | `500` | upload size limit |
 | `MAX_SIDECAR_KB` | `2048` | zoom sidecar size limit |
 | `WEB_PORT` | `8000` | host port published by compose |
+| `DB_HOST_PORT` | `5432` | loopback host port for PostgreSQL (set `5433` if a local server already uses 5432) |
 | `MAX_COMPANIES_CSV_KB` | `5120` | companies CSV size limit |
-| `DEEPSEEK_*`, `ENRICH_MOCK`, `HTTP_*` | see below | enrichment (Task 3) |
+| `DEEPSEEK_*`, `ENRICH_MOCK`, `HTTP_*` | see below | Impressum enrichment |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | public base URL used by the worker for `processed_video_url` |
 | `FFMPEG_BIN` | `ffmpeg` | ffmpeg binary used by the worker |
 | `WORKER_POLL_SEC` | `1` | idle polling interval |
@@ -175,7 +180,7 @@ program then opens each company's website, finds its Impressum/Imprint page and 
 the legally required data as JSON, pruning the page text first so the request stays small.
 
 ```bash
-cp env.example .env                 # DB_PASSWORD + DEEPSEEK_API_KEY
+cp .env.example .env                # DB_PASSWORD + DEEPSEEK_API_KEY
 docker compose up --build
 
 # import: browser form at http://localhost:8000/upload_companies,
@@ -292,6 +297,195 @@ cutoff=sandwich; anchors=email, handelsregister, phone, responsible, vat`.
 The key is never hard-coded, never logged and never baked into the image (compose passes it at
 runtime only).
 
+## QWFV postal-address recording
+
+`capture_address_video.py` walks the `companies` table, selects rows without a video, ensures the
+four postal-address columns are present (Impressum/DeepSeek fallback when they are not),
+opens the company's Magento shop, adds a product, reaches the checkout shipping-address form and
+records the QWFV address entry with Playwright's per-page screencast API:
+
+* country = **Deutschland**;
+* postcode typed with a real mouse click;
+* city auto-filled by QWFV, or typed letter by letter (500–700 ms after each letter) and selected
+  from the suggestion list with a mouse click;
+* street typed letter by letter and selected from the suggestion list;
+* house number appended after the street, separated by a blank.
+
+The video is uploaded through the existing `POST /upload` endpoint and the company row is updated
+(`postcode`, `city`, `street`, `house_no`, `status`, `updated_at`). The order is never submitted.
+
+### Install the QWFV extension
+
+The extension zip is not committed. Download and unpack it so that `manifest.json` is directly in
+the extension folder:
+
+```bash
+curl -L -o qwfv.zip \
+  https://download.qaddress.com/test/qwfv-integration-chrome-extension-1.0.0.zip
+mkdir -p extensions/qwfv-integration-chrome-extension-1.0.0
+unzip -o qwfv.zip -d extensions/qwfv-integration-chrome-extension-1.0.0
+```
+
+The browser is always **headed** Playwright Chromium launched with
+`launch_persistent_context`; `--load-extension` is passed for that profile. Google Chrome/Edge
+removed the unpacked-extension flags, so do not use `--channel chrome`/`msedge` here. On a server
+without a display use `xvfb-run -a`.
+
+> **QWFV 1.0.0 has no background service worker.** Its `manifest.json` contains only a content
+> script (Manifest V3). `context.service_workers` is therefore empty; the tool verifies the
+> extension through Chromium's profile (`Default/Preferences` → `extensions.settings[].path`) and
+> through the functional `qautocomplete="on"` marker QWFV puts on the checkout inputs. If a future
+> extension version adds a service worker, its id is logged as well.
+
+### Start the database/service
+
+`compose.yml` publishes PostgreSQL only on loopback so the host-side recorder can use the same
+database. If a local PostgreSQL already listens on 5432, use `5433`:
+
+```bash
+cp .env.example .env                  # DB_PASSWORD + DEEPSEEK_API_KEY
+DB_HOST_PORT=5433 docker compose up -d db web
+DB_PORT=5433 python capture_address_video.py --limit 1
+```
+
+`QWFV_*` variables can be exported or put into `.env` (see [`.env.example`](.env.example)). DB
+settings are the service/enricher ones (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`); the
+DeepSeek key is used only when the Impressum fallback runs.
+
+### Run
+
+```bash
+# one company, exactly as it appears in the companies table
+python capture_address_video.py --company "ACME GmbH" --limit 1
+
+# batch, writing a per-company results JSON
+python capture_address_video.py --limit 5 --output address_results.json
+
+# resolve addresses only (no browser, no DB writes, no upload)
+python capture_address_video.py --dry-run --limit 3
+
+# validate the extension folder and the profile id
+python capture_address_video.py --check-extension
+
+# re-record a company that already has a video
+python capture_address_video.py --company "ACME GmbH" --force
+
+# server without a physical display
+xvfb-run -a python capture_address_video.py --limit 1
+```
+
+Important flags: `--company`, `--limit`, `--extension-dir`, `--profile-dir`, `--fresh-profile`,
+`--server`, `--video-dir`, `--width/--height`, `--stop-on-first`, `--env-file`, `--output`,
+`--letter-delay-ms` (validated to 500–700), `--autofill-timeout`, `--checkout-timeout`,
+`--country/--country-label`, `--suggestion-selector`, `--allow-manual-fallback`, `--no-upload`,
+`--force`, `--dry-run`.
+
+The main `QWFV_*` environment variables are mirrored from the flags:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `QWFV_EXTENSION_DIR` | `./extensions/qwfv-integration-chrome-extension-1.0.0` | unpacked extension (`manifest.json` directly inside) |
+| `QWFV_PROFILE_DIR` | `./.chrome-profile` | persistent Chrome profile; keeps the extension installed |
+| `QWFV_SERVER` | `http://localhost:8000` | web-service base URL |
+| `QWFV_VIDEO_DIR` | `./address_videos` | generated `.webm` files |
+| `QWFV_OUTPUT` | `address_results.json` | results JSON |
+| `QWFV_WIDTH`, `QWFV_HEIGHT` | `1280`, `720` | viewport and recorded frame size |
+| `QWFV_COUNTRY`, `QWFV_COUNTRY_LABEL` | `DE`, `Deutschland` | country selected before address entry |
+| `QWFV_LETTER_DELAY_MS` | `600` | pause after each letter (validated 500–700) |
+| `QWFV_AUTOFILL_TIMEOUT` | `8` | seconds to poll the city after the postcode |
+| `QWFV_CHECKOUT_TIMEOUT` | `60` | seconds to wait for the address form |
+| `QWFV_RECORD_HOLD_MS` | `800` | hold the final filled form on camera |
+
+### What the tool does
+
+1. Selects `companies` rows where no `videos` row exists or `videos.video_url` is empty. A
+   company with a video is skipped; `--force` overrides that for a demo/re-run.
+2. Checks `postcode/city/street/house_no`. If any is empty, it calls the
+   `enrich_companies.enrich_company` Impressum extraction and fills **only the missing** columns
+   (`COALESCE(NULLIF(BTRIM(...), ''), ...)`); non-empty values are never overwritten. An address
+   that still cannot be completed is marked `status = 3` (ADDRESS_INCOMPLETE) and skipped.
+3. Dismisses cookie/consent overlays, detects Cloudflare/non-Magento shops and adds a product
+   through the standard Magento selectors. The cart is verified independently in
+   `localStorage['mage-cache-storage']`; the agent's self-report is not used.
+4. Opens the cart, presses “Zur Kasse”/“Proceed to Checkout” and waits for the visible
+   shipping-address form. If the URL stays on `/checkout/cart/`, it falls back to `/checkout/`.
+5. Calls `page.screencast.show_actions(cursor="pointer", duration=800)` and only then
+   `page.screencast.start(path=...)`. `record_video_dir` is not enabled at the same time.
+6. Runs the deterministic address scenario in `address_entry.py`, stops the screencast, uploads
+   the `.webm` with `video_client.UploadVideo` and writes the results JSON atomically after every
+   company. The order is never placed.
+
+The QWFV suggestion DOM is `.q-autocomplete-suggestion` with a `val` attribute inside
+`.q-autocomplete-suggestions`. For a city the visible text can be `10115 Berlin` while `val` is
+`Berlin`; the detector therefore matches `val` first, then trimmed text, then a normalized
+street-abbreviation prefix (`Straße`/`Str.`). The selectors are configurable with
+`--suggestion-selector` and the generic fallbacks (`[role=option]`, `[role=listbox] li`, …) are
+used for other autocomplete widgets.
+
+### Results JSON
+
+The default output is `address_results.json`; `samples/address_results.sample.json` is a committed
+example. Each company entry looks like:
+
+```json
+{
+  "company_name": "ACME GmbH",
+  "status": "recorded",
+  "db_status": 0,
+  "video_path": "/.../address_videos/01_ACME_GmbH.webm",
+  "video_url": "http://localhost:8000/media/01_ACME_GmbH.webm",
+  "address_source": "db",
+  "country": "DE",
+  "city_autofilled": true,
+  "city_suggestion_used": false,
+  "street_suggested": true,
+  "extension_loaded": true,
+  "extension_id": "pgmedpmffijjjmnkkhnmgcenlgfikhhf",
+  "checkout_url": "https://shop.example/checkout/#shipping",
+  "error": null
+}
+```
+
+Statuses: `recorded`, `upload_failed`, `recording_failed`, `address_incomplete`, `no_website`,
+`unsupported_country`, `checkout_failed`, `cloudflare_blocked`, `platform_mismatch`,
+`login_required`, `add_to_cart_failed`, `extension_inactive`, `navigation_failed`, `dry_run`.
+`details` keeps the filled values, the suggestion list actually seen, the cart/ground-truth data
+and the extension marker for diagnosis.
+
+### Tests and sample
+
+```bash
+pip install -r requirements-dev.txt
+python -m playwright install chromium
+pytest -m "not integration and not docker"       # pure unit tests, no Playwright needed
+pytest -m integration tests/test_address_entry_integration.py
+```
+
+The unit tests cover suggestion matching (including the QWFV `val`/text discrepancy), address
+merging (never overwrite), status decisions, CLI/env defaults and the DB query shape. The
+integration test uses a fake QWFV DOM and a real Chromium, so it needs no extension/network.
+The committed sample was produced against a **real Magento shop** (`samenfest.de`) with the
+real QWFV extension, the PostgreSQL schema and the upload endpoint; see
+`samples/address_results.sample.json` and `samples/videos/01_Samenfest.webm`. The video shows
+Deutschland, postcode `79111`, the auto-filled `Freiburg`, the QWFV suggestion list for the street
+and the final `Erica-Sinauer-Str. 10`; the cursor and click annotations are visible. The mock fixture
+is used by the integration test and is also useful for a local demo:
+
+```bash
+python -m http.server 8090 --directory tests/fixtures/mock_shop
+```
+
+### Known limits
+
+* QWFV only enhances checkout forms it recognises (standard Magento `.form-shipping-address`,
+  Hyva/Mageplaza selectors). If the form is not marked, the default is to skip with
+  `extension_inactive` rather than record a misleading manual video; `--allow-manual-fallback`
+  records anyway and marks `extension_loaded=false`.
+* Non-German rows are skipped with `unsupported_country` because the recorder requires
+  country = Deutschland.
+* Re-running skips companies that already have a non-empty `videos.video_url`; `--force` is for
+  deliberate re-recording/samples.
+
 ## API
 
 | Method | Path | Purpose |
@@ -351,6 +545,9 @@ RUN_DOCKER_TESTS=1 pytest -m docker           # full Docker stack (builds an iso
   resolution/duration; it is skipped if ffmpeg is not installed.
 - The Playwright test checks `window.__zoomAt`, F5, the on-screen ring and sidecar writing; it is
   skipped if the Chromium browser is not installed.
+- Address-entry tests cover the QWFV `val`/visible-text discrepancy, street-abbreviation matching,
+  address merging that never overwrites non-empty columns, the company/video selection query,
+  CLI/env validation and a real-Chromium address scenario with a fake QWFV DOM.
 - The Docker tests build isolated projects: one on port `18080` (video + zoom worker) and one on
   `18081` (CSV import, re-import guarantees, enrichment in `ENRICH_MOCK=1` mode against a fixture
   website, statuses 0/5/1, token-log). Both are opt-in and tear down their volumes afterwards.
@@ -365,7 +562,7 @@ requests and on demand:
 | `Unit tests` (Python 3.9 and 3.12) | `pip install -r requirements-web.txt pytest`, then `pytest -m "not integration and not docker"` |
 | `Zoom post-processing (ffmpeg)` | installs ffmpeg, runs `tests/test_apply_zoom_integration.py` |
 
-Python 3.9 is the minimum the task requires, 3.12 is the version of the Docker image. The
+Python 3.9 is the minimum supported version, 3.12 is the version of the Docker image. The
 Playwright-based tests skip themselves when Playwright is not installed (the CI unit job keeps
 CI fast and deterministic); the Docker end-to-end tests stay opt-in (`RUN_DOCKER_TESTS=1`)
 because they need a Docker daemon.
@@ -375,9 +572,12 @@ because they need a Docker daemon.
 
 ## Design notes
 
-- **FastAPI/uvicorn instead of Apache/mod_wsgi.** The web service from Internship Task 1 is an ASGI
+- **FastAPI/uvicorn instead of Apache/mod_wsgi.** The video web service is an ASGI
   app; uvicorn keeps lifespan events, streaming uploads and `FileResponse` working. Apache with a
   reverse proxy can still be put in front of `web` later.
+- **The address recorder records only the address entry.** Cart/checkout navigation is
+  deterministic Playwright, not an agent loop: the screencast must start exactly when the
+  address form becomes visible, and agent latency would make that moment unpredictable.
 - **Zoom is a post effect**, not a live zoom: Playwright records a fixed viewport and the worker
   renders the effect with ffmpeg. `record_video_size == viewport`, so mouse pixels map 1:1.
 - **The worker is a separate container** so ffmpeg never blocks HTTP requests and the queue survives
@@ -402,7 +602,12 @@ because they need a Docker daemon.
 | processed URL points to the wrong host | set `PUBLIC_BASE_URL` to the public address (and keep `WEB_PORT` in sync) |
 | `apply_zoom.py --dry-run` says "no zoom events" | `<video>.zoom.json` is missing or its `events` list is empty; a copy is intentional |
 | VP9 encoding is slow | raise `--cpu-used` (0–8) or `--crf` to trade quality for speed, or run more workers |
+| `QWFV extension not found` | unpack the zip into `extensions/qwfv-integration-chrome-extension-1.0.0` so `manifest.json` is directly inside; or pass `--extension-dir` |
+| `cannot launch headed Chromium` | the extension and screencast need a display; run `xvfb-run -a python capture_address_video.py ...` |
+| `extension_inactive` | QWFV did not mark the checkout inputs (`qautocomplete="on"`); the theme/form is unsupported. Use `--allow-manual-fallback` only for debugging |
+| no QWFV service worker | expected for QWFV 1.0.0; the tool verifies the id through `Default/Preferences` and the DOM marker |
+| `Cannot connect to PostgreSQL` | start `docker compose up -d db web` and check `DB_HOST_PORT`/`DB_PORT`; compose publishes only on `127.0.0.1` |
 | `DEEPSEEK_API_KEY is not set` | put the key into `.env` next to `compose.yml`, or export it; `docker compose config` should show it under `enricher` |
 | a company ends as `4 (ERROR)` | `docker compose run --rm enricher --company "<name>"` and read the HTTP/API message; the `impressum_url` already found is kept |
 | the enrichment seems to send the whole page | check the per-company `chars ... -> ...` line; if it says "under threshold", the page is simply short |
-| status `1` although the site has an Impressum | the link is probably rendered by JavaScript or named differently; the task's fallback is exact text or href matching |
+| status `1` although the site has an Impressum | the link is probably rendered by JavaScript or named differently; the fallback is exact text or href matching |

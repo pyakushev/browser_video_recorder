@@ -1,5 +1,7 @@
+# page.screencast requires Playwright >= 1.59; 1.64 is the pinned version.
 playwright==1.64.0
 requests>=2.31
+psycopg2-binary>=2.9.9
 fastapi>=0.115
 uvicorn>=0.30
 python-multipart>=0.0.18

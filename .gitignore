@@ -6,3 +6,17 @@ video/
 uploads/
 .env
 *.db
+
+# downloaded extension, Chrome profile, generated videos/results
+extensions/
+.chrome-profile/
+address_videos/
+address_results.json
+.recon/
+
+# Manual runs: keep only the curated sample committed
+samples/real_results/
+samples/real_videos/
+
+# Local manual test runs (kept outside the curated samples/)
+.manual_runs/

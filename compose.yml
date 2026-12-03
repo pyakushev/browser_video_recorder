@@ -98,6 +98,10 @@ services:
       POSTGRES_DB: ${DB_NAME:-videos}
       POSTGRES_USER: ${DB_USER:-video_user}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env (cp .env.example .env)}
+    # The host-side address recorder needs PostgreSQL.  Bind only to loopback;
+    # set DB_HOST_PORT=5433 if a local PostgreSQL already occupies 5432.
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
     healthcheck:

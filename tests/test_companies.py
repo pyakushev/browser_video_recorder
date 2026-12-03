@@ -9,7 +9,7 @@ from companies import CompaniesError, Status, parse_companies_csv, row_to_json
 HEADER = "URL;Company Name;Language;Country;Postcode;City;Street;HouseNo;Web\n"
 
 
-def test_status_codes_match_the_task():
+def test_status_codes_match_the_documented_codes():
     assert int(Status.OK) == 0
     assert int(Status.NO_IMPRESSUM_LINK_FOUND) == 1
     assert int(Status.PARSING_FAILED) == 2

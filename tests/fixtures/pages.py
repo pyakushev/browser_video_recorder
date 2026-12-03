@@ -1,4 +1,4 @@
-"""Fixture web pages for tests/test_docker_companies.py (Task 3).
+"""Fixture web pages for the company-import tests.
 
 Served by a small HTTP server inside a ``--network host`` container so the
 enricher can crawl them like a real company website.

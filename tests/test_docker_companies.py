@@ -1,4 +1,4 @@
-"""Opt-in end-to-end test of the company import + enrichment stack (Task 3).
+"""Opt-in end-to-end test of the company import + enrichment stack.
 
 Builds an isolated compose project on port 18081, imports a CSV via the web
 service, then runs the enricher against fixture websites served from inside
