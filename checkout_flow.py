@@ -31,6 +31,12 @@ LOG = logging.getLogger("checkout")
 ACCEPT_TEXTS: Sequence[str] = (
     "Alle akzeptieren",
     "Alles akzeptieren",
+    "AUSWAHL BESTÄTIGEN",
+    "Auswahl bestätigen",
+    "ALLE AUSWÄHLEN",
+    "Alle auswählen",
+    "Alle Cookies akzeptieren",
+    "Cookies akzeptieren",
     "Akzeptieren",
     "Ich stimme zu",
     "Zustimmen",
@@ -53,6 +59,14 @@ ACCEPT_SELECTORS: Sequence[str] = (
     "[data-role='accept']",
     ".cookie-consent-accept",
     ".consent-accept",
+    "a.m-accept-all",
+    "button.m-accept-all",
+    "a.m-accept",
+    "button.m-accept",
+    "[onclick*='cookieNoticeAcceptAll']",
+    "[onclick*='cookieNoticeAccept']",
+    "[class*='amgdprcookie-button'][class*='-allow']",
+    "button[class*='amgdprcookie']",
 )
 
 CLOSE_SELECTORS: Sequence[str] = (
@@ -86,6 +100,10 @@ ADD_TO_CART_SELECTORS: Sequence[str] = (
     "button:has-text('Ajouter au panier')",
     "form[action*='checkout/cart/add'] button[type='submit']",
     "button.single_add_to_cart_button",
+    "button.btn-cart",
+    "button[onclick*='addToCart' i]",
+    "button[onclick*='addtocart' i]",
+    "a.link-cart",
 )
 
 PRODUCT_LINK_SELECTORS: Sequence[str] = (
@@ -93,6 +111,9 @@ PRODUCT_LINK_SELECTORS: Sequence[str] = (
     ".product-item a.product",
     ".product-item-photo",
     ".product-item a",
+    "a.product-image",
+    ".product-name a",
+    ".products-grid a",
     "a[href*='.html']",
     "a[href*='/product/']",
 )
@@ -104,6 +125,8 @@ CART_LINK_SELECTORS: Sequence[str] = (
     "a[href*='/cart']",
     "a:has-text('Warenkorb')",
     "a:has-text('Cart')",
+    "button:has-text('Zum Warenkorb')",
+    "a.skip-link.skip-cart",
 )
 
 PROCEED_SELECTORS: Sequence[str] = (
@@ -223,12 +246,70 @@ def _safe_text(page: Any, limit: int = 5000) -> str:
         return ""
 
 
+def adapt_legacy_checkout(page: Any) -> bool:
+    """Make a Magento 1 one-step address form visible to QWFV's generic config.
+
+    QWFV's generic fallback looks for ``form.form-shipping-address`` and the
+    Magento 2 field names (``street[0]``, ``postcode``, ``city``,
+    ``country_id``).  Magento 1 checkouts use ``shipping[street][]`` etc.  The
+    extension is content-script based, so renaming the live inputs and adding
+    the expected class lets it attach without changing the extension itself.
+    """
+    try:
+        changed = page.evaluate(
+            """() => {
+              const forms = [...document.querySelectorAll('form')];
+              const form = forms.find(f => f.querySelector('[name="shipping[postcode]"]'))
+                           || document.querySelector('#onestepcheckout-form');
+              if (!form) return false;
+              form.classList.add('form-shipping-address');
+              let changed = true;
+              const rename = (oldName, newName) => {
+                const el = form.querySelector(`[name="${oldName}"]`);
+                if (el) { el.name = newName; return true; }
+                return false;
+              };
+              const streets = [...form.querySelectorAll('[name="shipping[street][]"]')];
+              streets.forEach((el, i) => { el.name = 'street[' + i + ']'; });
+              rename('shipping[postcode]', 'postcode');
+              rename('shipping[city]', 'city');
+              rename('shipping[country_id]', 'country_id');
+              rename('shipping[region_id]', 'region_id');
+              return changed;
+            }"""
+        )
+        return bool(changed)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _is_external_link(page: Any, locator: Any) -> bool:
+    """True for an <a> that leaves the current site (never an accept button)."""
+    try:
+        if str(locator.evaluate("el => el.tagName")).lower() != "a":
+            return False
+        href = str(locator.get_attribute("href") or "")
+        if not href or href.startswith(("javascript:", "#", "mailto:", "tel:")):
+            return False
+        target_host = host_of(urljoin(str(page.url), href))
+        current_host = host_of(str(page.url))
+        if not target_host or not current_host:
+            return False
+        return not (
+            target_host == current_host
+            or target_host.endswith("." + current_host)
+            or current_host.endswith("." + target_host)
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def dismiss_overlays(page: Any, logger: logging.Logger = LOG, attempts: int = 3) -> bool:
     """Best-effort dismissal of cookie/consent layers and popups."""
     clicked = False
     for _ in range(max(1, attempts)):
         target = _first_visible(page, ACCEPT_SELECTORS)
-        if target is not None:
+        if target is not None and not _is_external_link(page, target):
             try:
                 target.click(timeout=3000)
                 clicked = True
@@ -250,6 +331,8 @@ def dismiss_overlays(page: Any, logger: logging.Logger = LOG, attempts: int = 3)
                 continue
             if not _is_visible(locator):
                 continue
+            if _is_external_link(page, locator):
+                continue
             try:
                 locator.click(timeout=3000)
                 clicked = True
@@ -261,7 +344,7 @@ def dismiss_overlays(page: Any, logger: logging.Logger = LOG, attempts: int = 3)
         # Close buttons are a last resort (they can also close the cookie box).
         if not clicked:
             close = _first_visible(page, CLOSE_SELECTORS)
-            if close is not None:
+            if close is not None and not _is_external_link(page, close):
                 try:
                     close.click(timeout=2000)
                     clicked = True
@@ -406,12 +489,41 @@ def _cart_counter_visible(page: Any) -> int:
                 return int(match.group(0))
         except Exception:  # noqa: BLE001
             continue
+    # Magento 1 themes often expose the cart only as text, e.g.
+    # "Mein Warenkorb: 3 Artikel", without a counter-number element.
+    try:
+        text = str(page.locator("body").inner_text(timeout=2000) or "")
+        match = re.search(r"Warenkorb\s*:?\s*(\d+)\s+Artikel", text, re.I)
+        if match:
+            return int(match.group(1))
+    except Exception:  # noqa: BLE001
+        pass
     return 0
 
 
 def _satisfy_required_options(page: Any) -> None:
     """Pick the first valid option for visible required product options."""
     try:
+        # Magento 2 visual swatches (colour/size) are divs, not form controls.
+        # Select one option per attribute group (a product can have several).
+        groups = page.locator(".swatch-attribute")
+        for g_index in range(min(groups.count(), 10)):
+            group = groups.nth(g_index)
+            swatches = group.locator(".swatch-option")
+            for index in range(min(swatches.count(), 20)):
+                swatch = swatches.nth(index)
+                if not _is_visible(swatch):
+                    continue
+                classes = str(swatch.get_attribute("class") or "")
+                if "selected" in classes or "disabled" in classes:
+                    continue
+                try:
+                    swatch.click(timeout=3000)
+                    page.wait_for_timeout(400)
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+
         selects = page.locator("form select")
         for index in range(min(selects.count(), 20)):
             select = selects.nth(index)
@@ -453,48 +565,196 @@ def _satisfy_required_options(page: Any) -> None:
         pass
 
 
+def _product_hrefs(page: Any) -> List[Dict[str, Any]]:
+    """Product tiles with parsed prices (best-effort, only for selection)."""
+    try:
+        data = page.evaluate(
+            """() => {
+              const out = [];
+              const items = [...document.querySelectorAll('.product-item, ul.products li, .products-grid li')];
+              for (const item of items) {
+                const link = item.querySelector('a.product-item-link, a.product-image, .product-name a, .product-item a');
+                if (!link || !link.href) continue;
+                let price = NaN;
+                const priceEl = item.querySelector('[data-price-amount]');
+                if (priceEl) price = parseFloat(priceEl.getAttribute('data-price-amount'));
+                if (!isFinite(price)) {
+                  const match = (item.innerText || '').match(/([0-9]+[.,][0-9]{2})/);
+                  if (match) price = parseFloat(match[1].replace(',', '.'));
+                }
+                out.push({href: link.href, price: isFinite(price) ? price : 0});
+              }
+              return out;
+            }"""
+        )
+    except Exception:  # noqa: BLE001
+        return []
+    return [item for item in (data or []) if isinstance(item, dict) and item.get("href")]
+
+
+def _first_category_href(page: Any) -> Optional[str]:
+    """A top-level category URL, used when the landing page has no products."""
+    try:
+        hrefs = page.evaluate(
+            """() => [...document.querySelectorAll('a.level-top, nav a')]
+                 .map(a => a.href)
+                 .filter(h => h && !/checkout|customer|login|cart|account|^#/.test(h))"""
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    current = urlsplit(page.url).path.rstrip("/")
+    best: Optional[str] = None
+    best_depth = -1
+    for href in hrefs or []:
+        try:
+            parts = urlsplit(href)
+            path = parts.path.rstrip("/")
+            if not path or path == current or path == "/":
+                continue
+            depth = len([part for part in path.split("/") if part])
+            if depth > best_depth:
+                best_depth = depth
+                best = href
+        except ValueError:
+            continue
+    return best
+
+
 def _open_first_product(page: Any) -> bool:
-    link = _first_visible(page, PRODUCT_LINK_SELECTORS)
-    if link is None:
-        return False
-    try:
-        link.click(timeout=5000)
-        page.wait_for_timeout(1200)
-        dismiss_overlays(page)
-        return True
-    except Exception:  # noqa: BLE001 - carousel tiles can be outside the viewport
-        pass
-    # The deterministic navigation fallback: read the product href and open it.
-    try:
-        href = link.get_attribute("href")
-        if href:
-            page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=45000)
+    """Open a concrete product, descending through category levels if needed.
+
+    Choosing the highest-priced tile is a deliberate heuristic: it avoids
+    stores whose minimum order value is above the cheapest product.
+    """
+    for _depth in range(6):
+        candidates = _product_hrefs(page)
+        if candidates:
+            candidates.sort(key=lambda item: float(item.get("price") or 0), reverse=True)
+            href = candidates[0]["href"]
+            try:
+                page.goto(href, wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_timeout(1500)
+                dismiss_overlays(page)
+                return True
+            except Exception:  # noqa: BLE001
+                pass
+
+        link = _first_visible(page, PRODUCT_LINK_SELECTORS)
+        if link is not None:
+            try:
+                link.click(timeout=5000)
+                page.wait_for_timeout(1200)
+                dismiss_overlays(page)
+                return True
+            except Exception:  # noqa: BLE001 - carousel tiles can be outside the viewport
+                pass
+            try:
+                href = link.get_attribute("href")
+                if href:
+                    page.goto(urljoin(page.url, href), wait_until="domcontentloaded", timeout=45000)
+                    page.wait_for_timeout(1500)
+                    dismiss_overlays(page)
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+
+        href = _first_category_href(page)
+        if not href:
+            return False
+        try:
+            page.goto(href, wait_until="domcontentloaded", timeout=45000)
             page.wait_for_timeout(1500)
             dismiss_overlays(page)
-            return True
-    except Exception:  # noqa: BLE001
-        pass
+        except Exception:  # noqa: BLE001
+            return False
     return False
+
+
+def _visible_add_button_count(page: Any, limit: int = 2) -> int:
+    """How many add-to-cart controls are visible?
+
+    A category/listing page has many product tiles, while a product page has
+    one primary form.  Clicking a tile button is flaky (carousels, lazy loading,
+    hover controls); opening the product first is deterministic.
+    """
+    combined = ", ".join(ADD_TO_CART_SELECTORS)
+    try:
+        locator = page.locator(combined)
+        count = min(locator.count(), 25)
+    except Exception:  # noqa: BLE001
+        return 0
+    visible = 0
+    for index in range(count):
+        if _is_visible(locator.nth(index)):
+            visible += 1
+            if visible >= limit:
+                break
+    return visible
+
+
+def _wait_until_enabled(page: Any, button: Any, timeout_s: float = 15.0) -> None:
+    """Wait for JS validation (required product options) to enable the button."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            if not button.is_disabled():
+                return
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            page.wait_for_timeout(300)
+        except Exception:  # noqa: BLE001
+            time.sleep(0.3)
 
 
 def add_to_cart(page: Any, logger: logging.Logger = LOG) -> CartResult:
     """Add the first product and verify the Magento cart independently."""
     dismiss_overlays(page)
-    button = _first_visible(page, ADD_TO_CART_SELECTORS)
+
+    # A product page normally has one primary form.  If several visible
+    # add-to-cart controls exist, we are on a listing/category page: open a
+    # concrete product first.
+    button = _first_visible(page, ("button#product-addtocart-button",))
+    if button is None and (
+        _visible_add_button_count(page) > 1 or bool(_product_hrefs(page))
+    ):
+        if _open_first_product(page):
+            dismiss_overlays(page)
+            button = _first_visible(page, ("button#product-addtocart-button",))
+    if button is None:
+        button = _first_visible(page, ADD_TO_CART_SELECTORS)
     if button is None:
         if not _open_first_product(page):
             return CartResult(False, False, 0, 0, error="no product / add-to-cart button found")
+        dismiss_overlays(page)
         button = _first_visible(page, ADD_TO_CART_SELECTORS)
     if button is None:
         return CartResult(False, False, 0, 0, error="product page has no add-to-cart button")
 
     _satisfy_required_options(page)
     dismiss_overlays(page)
+    _wait_until_enabled(page, button)
     try:
-        button.click(timeout=8000)
+        button.scroll_into_view_if_needed(timeout=5000)
     except Exception:  # noqa: BLE001
+        pass
+    clicked = False
+    for attempt in range(3):
         try:
-            button.click(timeout=8000, force=True)
+            if attempt == 0:
+                button.click(timeout=8000)
+            else:
+                button.click(timeout=8000, force=True)
+            clicked = True
+            break
+        except Exception:  # noqa: BLE001
+            try:
+                page.wait_for_timeout(500)
+            except Exception:  # noqa: BLE001
+                pass
+    if not clicked:
+        try:
+            button.evaluate("el => el.click()")
         except Exception as exc:  # noqa: BLE001
             return CartResult(False, False, 0, 0, error="add-to-cart click failed: %s" % exc)
 
@@ -516,8 +776,55 @@ def add_to_cart(page: Any, logger: logging.Logger = LOG) -> CartResult:
         counter = _cart_counter_visible(page)
         if counter > 0:
             cart = CartResult(True, bool(last.get("found")), counter, counter, read_from=page.url)
-        else:
-            cart.error = cart.error or "cart is still empty after add-to-cart"
+    if not cart.added:
+        # One retry: overlay removal and swatch/option validation are async and
+        # a slow headed page can still be finishing them on the first click.
+        try:
+            dismiss_overlays(page)
+            _wait_until_enabled(page, button, timeout_s=8.0)
+            button.click(timeout=8000, force=True)
+            page.wait_for_timeout(1500)
+        except Exception:  # noqa: BLE001
+            pass
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            last = read_magento_cart(page)
+            cart = normalize_cart(last, page.url)
+            if cart.added:
+                return cart
+            counter = _cart_counter_visible(page)
+            if counter > 0:
+                return CartResult(True, bool(last.get("found")), counter, counter, read_from=page.url)
+            page.wait_for_timeout(400)
+    if not cart.added:
+        # Some Magento 1 themes bind a broken/incomplete JS handler to the
+        # button, while the product form itself is valid. Submit that form
+        # directly as a last resort (it is still the add-to-cart action).
+        try:
+            has_form = button.evaluate(
+                "el => { const f = el.form || el.closest('form');"
+                " if (!f) return false; f.setAttribute('data-agent-submit', '1'); return true; }"
+            )
+            if has_form:
+                page.evaluate(
+                    "() => { const f = document.querySelector('form[data-agent-submit]');"
+                    " if (f) f.submit(); }"
+                )
+                page.wait_for_timeout(1500)
+        except Exception:  # noqa: BLE001
+            pass
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            last = read_magento_cart(page)
+            cart = normalize_cart(last, page.url)
+            if cart.added:
+                return cart
+            counter = _cart_counter_visible(page)
+            if counter > 0:
+                return CartResult(True, bool(last.get("found")), counter, counter, read_from=page.url)
+            page.wait_for_timeout(400)
+    if not cart.added:
+        cart.error = cart.error or "cart is still empty after add-to-cart"
     return cart
 
 
@@ -627,6 +934,19 @@ def reach_checkout(
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
     except Exception as exc:  # noqa: BLE001
         return CheckoutResult("navigation_failed", error="cannot open %s: %s" % (url, exc))
+
+    base_host = host_of(url)
+    final_host = host_of(page.url)
+    if base_host and final_host and not (
+        base_host == final_host
+        or final_host.endswith("." + base_host)
+        or base_host.endswith("." + final_host)
+    ):
+        return CheckoutResult(
+            "navigation_failed",
+            checkout_url=page.url,
+            error="redirected to another site: %s -> %s" % (base_host, final_host),
+        )
 
     dismiss_overlays(page)
     cloudflare = detect_cloudflare(page)

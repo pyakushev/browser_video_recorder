@@ -828,6 +828,17 @@ def _record_company(
 
     form = checkout.form
     marker = address_entry.wait_for_extension_marker(form, timeout_ms=5000)
+    if not marker.active:
+        # Magento 1 one-step checkouts use shipping[...] names.  Give the
+        # content script the class/names its generic fallback expects, then
+        # re-check the functional marker.
+        if checkout_flow.adapt_legacy_checkout(page):
+            try:
+                form = form.refresh(timeout_ms=5000)
+            except Exception:  # noqa: BLE001
+                pass
+            page.wait_for_timeout(4000)
+            marker = address_entry.wait_for_extension_marker(form, timeout_ms=5000)
     if not marker.active and not args.allow_manual_fallback:
         return CompanyResult(
             company_name=company_name,
