@@ -40,6 +40,7 @@ import argparse
 import json
 import logging
 import os
+from urllib.parse import unquote, urlsplit
 import re
 import shutil
 import sys
@@ -51,6 +52,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import address_entry
 import checkout_flow
+import requests
+
 import companies
 import deepseek_client
 import enrich_companies
@@ -180,6 +183,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="web-service base URL",
     )
     parser.add_argument(
+        "--proxy",
+        default=_env("QWFV_PROXY", ""),
+        help="optional HTTP(S)/SOCKS proxy for the shop and Impressum requests",
+    )
+    parser.add_argument(
         "--video-dir",
         default=_env("QWFV_VIDEO_DIR", str(DEFAULT_VIDEO_DIR)),
         help="where the .webm recordings are written",
@@ -300,6 +308,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     if not server.startswith(("http://", "https://")):
         parser.error("--server must be an http(s) URL")
     args.server = server
+    proxy = str(args.proxy or "").strip()
+    if proxy and "://" not in proxy:
+        proxy = "http://" + proxy
+    args.proxy = proxy
 
     args.extension_dir = str(Path(args.extension_dir).expanduser())
     args.profile_dir = str(Path(args.profile_dir).expanduser())
@@ -439,6 +451,23 @@ def detect_extension(context: Any, args: argparse.Namespace, manifest: Mapping[s
     return info
 
 
+def playwright_proxy(proxy_url: str) -> Optional[Dict[str, Any]]:
+    """Convert an HTTP(S)/SOCKS proxy URL into Playwright's proxy object."""
+    if not proxy_url:
+        return None
+    parts = urlsplit(proxy_url)
+    if parts.scheme not in ("http", "https", "socks4", "socks5"):
+        raise ConfigError("unsupported proxy scheme: %s" % parts.scheme)
+    if not parts.hostname or not parts.port:
+        raise ConfigError("proxy must include host and port: %s" % proxy_url)
+    result: Dict[str, Any] = {"server": "%s://%s:%s" % (parts.scheme, parts.hostname, parts.port)}
+    if parts.username:
+        result["username"] = unquote(parts.username)
+    if parts.password:
+        result["password"] = unquote(parts.password)
+    return result
+
+
 def launch_context(playwright: Any, args: argparse.Namespace) -> Any:
     profile_dir = Path(args.profile_dir).expanduser().resolve()
     if args.fresh_profile and profile_dir.exists():
@@ -458,14 +487,21 @@ def launch_context(playwright: Any, args: argparse.Namespace) -> Any:
         "--no-first-run",
         "--no-default-browser-check",
     ]
+    launch_kwargs: Dict[str, Any] = {
+        "headless": False,
+        "args": browser_args,
+        "viewport": {"width": args.width, "height": args.height},
+        "locale": "de-DE",
+        "ignore_default_args": ["--enable-automation"],
+    }
+    if args.proxy:
+        proxy = playwright_proxy(args.proxy)
+        if proxy:
+            launch_kwargs["proxy"] = proxy
     try:
         context = playwright.chromium.launch_persistent_context(
             str(profile_dir),
-            headless=False,
-            args=browser_args,
-            viewport={"width": args.width, "height": args.height},
-            locale="de-DE",
-            ignore_default_args=["--enable-automation"],
+            **launch_kwargs,
         )
     except Exception as exc:  # noqa: BLE001
         raise ConfigError(
@@ -648,10 +684,14 @@ def resolve_address(
         if enrich_companies.is_mock_mode()
         else deepseek_client.extract_impressum
     )
+    session: Optional[requests.Session] = None
+    if getattr(args, "proxy", ""):
+        session = requests.Session()
+        session.proxies = {"http": args.proxy, "https": args.proxy}
     LOG.info("%s: address incomplete, running Impressum extraction", row.get("company_name"))
     try:
         outcome = enrich_companies.enrich_company(
-            dict(row), settings, deepseek, extractor=extractor
+            dict(row), settings, deepseek, extractor=extractor, session=session
         )
     except Exception as exc:  # noqa: BLE001 - never lose the batch on one company
         outcome = enrich_companies.Outcome(

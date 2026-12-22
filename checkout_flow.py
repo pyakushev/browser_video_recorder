@@ -496,6 +496,8 @@ def _cart_counter_visible(page: Any) -> int:
         match = re.search(r"Warenkorb\s*:?\s*(\d+)\s+Artikel", text, re.I)
         if match:
             return int(match.group(1))
+        if re.search(r"zu Ihrem Warenkorb hinzugef\u00fcgt|in den Warenkorb gelegt", text, re.I):
+            return 1
     except Exception:  # noqa: BLE001
         pass
     return 0
@@ -707,6 +709,22 @@ def _wait_until_enabled(page: Any, button: Any, timeout_s: float = 15.0) -> None
             time.sleep(0.3)
 
 
+def _submit_button_form(page: Any, button: Any) -> None:
+    """Submit the form that owns an add-to-cart button directly."""
+    try:
+        has_form = button.evaluate(
+            "el => { const f = el.form || el.closest('form');"
+            " if (!f) return false; f.setAttribute('data-agent-submit', '1'); return true; }"
+        )
+        if has_form:
+            page.evaluate(
+                "() => { const f = document.querySelector('form[data-agent-submit]');"
+                " if (f) f.submit(); }"
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def add_to_cart(page: Any, logger: logging.Logger = LOG) -> CartResult:
     """Add the first product and verify the Magento cart independently."""
     dismiss_overlays(page)
@@ -714,13 +732,37 @@ def add_to_cart(page: Any, logger: logging.Logger = LOG) -> CartResult:
     # A product page normally has one primary form.  If several visible
     # add-to-cart controls exist, we are on a listing/category page: open a
     # concrete product first.
+    direct_submit = False
     button = _first_visible(page, ("button#product-addtocart-button",))
+    if button is None:
+        # Some themes hide the native add-to-cart button because they expect
+        # a configurator, but the underlying product form is still valid.
+        # Submitting that form directly is a deterministic fallback.
+        hidden = page.locator("button#product-addtocart-button").first
+        try:
+            hidden_count = page.locator("button#product-addtocart-button").count()
+        except Exception:  # noqa: BLE001
+            hidden_count = 0
+        if hidden_count and not _is_visible(hidden):
+            button = hidden
+            direct_submit = True
     if button is None and (
         _visible_add_button_count(page) > 1 or bool(_product_hrefs(page))
     ):
         if _open_first_product(page):
             dismiss_overlays(page)
             button = _first_visible(page, ("button#product-addtocart-button",))
+            if button is None:
+                hidden_count = 0
+                try:
+                    hidden_count = page.locator("button#product-addtocart-button").count()
+                except Exception:  # noqa: BLE001
+                    pass
+                if hidden_count:
+                    hidden = page.locator("button#product-addtocart-button").first
+                    if not _is_visible(hidden):
+                        button = hidden
+                        direct_submit = True
     if button is None:
         button = _first_visible(page, ADD_TO_CART_SELECTORS)
     if button is None:
@@ -738,25 +780,28 @@ def add_to_cart(page: Any, logger: logging.Logger = LOG) -> CartResult:
         button.scroll_into_view_if_needed(timeout=5000)
     except Exception:  # noqa: BLE001
         pass
-    clicked = False
-    for attempt in range(3):
-        try:
-            if attempt == 0:
-                button.click(timeout=8000)
-            else:
-                button.click(timeout=8000, force=True)
-            clicked = True
-            break
-        except Exception:  # noqa: BLE001
+    if direct_submit:
+        _submit_button_form(page, button)
+    else:
+        clicked = False
+        for attempt in range(3):
             try:
-                page.wait_for_timeout(500)
+                if attempt == 0:
+                    button.click(timeout=8000)
+                else:
+                    button.click(timeout=8000, force=True)
+                clicked = True
+                break
             except Exception:  # noqa: BLE001
-                pass
-    if not clicked:
-        try:
-            button.evaluate("el => el.click()")
-        except Exception as exc:  # noqa: BLE001
-            return CartResult(False, False, 0, 0, error="add-to-cart click failed: %s" % exc)
+                try:
+                    page.wait_for_timeout(500)
+                except Exception:  # noqa: BLE001
+                    pass
+        if not clicked:
+            try:
+                button.evaluate("el => el.click()")
+            except Exception as exc:  # noqa: BLE001
+                return CartResult(False, False, 0, 0, error="add-to-cart click failed: %s" % exc)
 
     # Magento updates localStorage asynchronously.
     deadline = time.monotonic() + 15
@@ -800,19 +845,8 @@ def add_to_cart(page: Any, logger: logging.Logger = LOG) -> CartResult:
         # Some Magento 1 themes bind a broken/incomplete JS handler to the
         # button, while the product form itself is valid. Submit that form
         # directly as a last resort (it is still the add-to-cart action).
-        try:
-            has_form = button.evaluate(
-                "el => { const f = el.form || el.closest('form');"
-                " if (!f) return false; f.setAttribute('data-agent-submit', '1'); return true; }"
-            )
-            if has_form:
-                page.evaluate(
-                    "() => { const f = document.querySelector('form[data-agent-submit]');"
-                    " if (f) f.submit(); }"
-                )
-                page.wait_for_timeout(1500)
-        except Exception:  # noqa: BLE001
-            pass
+        _submit_button_form(page, button)
+        page.wait_for_timeout(1500)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             last = read_magento_cart(page)
@@ -989,6 +1023,22 @@ def reach_checkout(
 
     checkout_url = open_checkout(page, url, logger)
     dismiss_overlays(page)
+    body_text = _safe_text(page).lower()
+    if any(
+        phrase in body_text
+        for phrase in (
+            "gastbestellungen sind nicht erlaubt",
+            "guest checkout is not allowed",
+            "guest checkout is disabled",
+        )
+    ):
+        return CheckoutResult(
+            "login_required",
+            platform=platform,
+            cart=cart,
+            checkout_url=checkout_url,
+            error="guest checkout is disabled; a customer account is required",
+        )
     cloudflare = detect_cloudflare(page)
     if cloudflare["blocked"]:
         return CheckoutResult(
