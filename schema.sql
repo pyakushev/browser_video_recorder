@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS companies (
     house_no                  TEXT,
     web                       TEXT,                             -- company home page URL
     status                    INTEGER,                          -- NULL = not yet processed
+    link_token                TEXT,                      -- HMAC token for /watch?id=...
+    video_opened              INTEGER NOT NULL DEFAULT 0,       -- longest valid watch time in seconds
     impressum_url             TEXT,                             -- resolved Impressum/Imprint URL
     legal_name                TEXT,                             -- extracted company name
     postal_address            TEXT,                             -- extracted postal address
@@ -23,3 +25,8 @@ CREATE TABLE IF NOT EXISTS companies (
 );
 
 CREATE INDEX IF NOT EXISTS companies_status_idx ON companies (status);
+
+-- Idempotent upgrades for databases created before the shareable player.
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS link_token TEXT;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS video_opened INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX IF NOT EXISTS companies_link_token_uidx ON companies (link_token);

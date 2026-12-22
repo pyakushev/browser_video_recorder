@@ -22,14 +22,15 @@ RUN useradd --system --no-create-home --shell /usr/sbin/nologin app \
  && chown -R app:app /app/uploads
 
 COPY web_service.py zoom_worker.py apply_zoom.py zoom_sidecar.py \
-     companies.py schema.sql impressum.py deepseek_client.py enrich_companies.py ./
+     companies.py schema.sql impressum.py deepseek_client.py enrich_companies.py \
+     make_video_links.py ./
 COPY templates ./templates
 # The image runs as the unprivileged `app` user; never rely on the umask of
 # whoever checked the sources out.
 RUN chmod -R a+rX /app/templates \
  && chmod 644 /app/web_service.py /app/zoom_worker.py /app/apply_zoom.py \
     /app/zoom_sidecar.py /app/companies.py /app/schema.sql /app/impressum.py \
-    /app/deepseek_client.py /app/enrich_companies.py
+    /app/deepseek_client.py /app/enrich_companies.py /app/make_video_links.py
 
 USER app
 

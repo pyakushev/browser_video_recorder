@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 video/
 uploads/
+runs/
+artifacts/
 .env
 *.db
 
@@ -20,3 +22,6 @@ samples/real_videos/
 
 # Local manual test runs (kept outside the curated samples/)
 .manual_runs/
+
+# Chrome profile
+.chrome-profile-1.1.0/

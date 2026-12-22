@@ -1,6 +1,6 @@
-# Browser video recorder + zoom + Impressum + QWFV address recorder (Docker)
+# Browser video recorder + zoom + Impressum + QWFV address recorder + shareable player (Docker)
 
-Four parts that work together:
+Five parts that work together:
 
 1. **Recorder** (`capture_video.py`, `qscript.py`): for every row of a CSV file it records a
    `.webm` video of an automated browser session (Playwright + Chromium) and can capture
@@ -15,12 +15,16 @@ Four parts that work together:
    `checkout_flow.py`): the host-side Playwright recorder. It records the Magento checkout
    address entry with the QWFV Chrome extension (autocomplete/autofill), uploads the video
    through the service and writes the address fields/status back to PostgreSQL.
+5. **Shareable player** (`web_service.py` routes `/watch` and `/watch_progress`,
+   `templates/watch.html`, `make_video_links.py`): resolves an HMAC link token to a company
+   and its uploaded video, renders a native HTML5 player, reports watched time and shows the
+   demo-shop end screen.
 
 
 ## Quick start (service)
 
 ```bash
-cp .env.example .env             # set DB_PASSWORD (the file is git-ignored)
+cp .env.example .env             # set DB_PASSWORD and VIDEO_LINK_SECRET (the file is git-ignored)
 docker compose up --build        # web on http://localhost:8000, API docs on /docs
 ```
 
@@ -90,6 +94,8 @@ Python dependencies are installed in exactly one image.
 | `MAX_COMPANIES_CSV_KB` | `5120` | companies CSV size limit |
 | `DEEPSEEK_*`, `ENRICH_MOCK`, `HTTP_*` | see below | Impressum enrichment |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | public base URL used by the worker for `processed_video_url` |
+| `VIDEO_LINK_SECRET` | **required for link generation** | HMAC key for opaque `/watch?id=...` tokens; keep it in `.env`/the environment and never commit it |
+| `VIDEO_BASE_URL` | `http://localhost:8000` | base URL printed by `make_video_links.py` |
 | `FFMPEG_BIN` | `ffmpeg` | ffmpeg binary used by the worker |
 | `WORKER_POLL_SEC` | `1` | idle polling interval |
 | `ZOOM_TIMEOUT_SEC` | `1800` | ffmpeg timeout per video |
@@ -498,6 +504,8 @@ python -m http.server 8090 --directory tests/fixtures/mock_shop
 | POST | `/videos/{id}/process` | queue (or re-queue) processing of an uploaded video; `409` if it has no sidecar |
 | GET | `/jobs/{id}` | job status (`pending/running/done/failed/skipped/cancelled`), error and processed URL |
 | POST | `/jobs/{id}/process` | manual retry of a finished/failed job; `409` if it is still active |
+| GET | `/watch?id=<token>` | opaque share link; renders the native player or returns 404 for an unknown token |
+| POST | `/watch_progress` | JSON `{token, seconds}`; stores the longest watch time, ignoring views ≤ 5 s |
 | GET | `/health` | liveness + database check |
 
 ### Database
@@ -512,6 +520,9 @@ no duplicates), cancels an older pending/running job and clears the old processe
 worker queue. A partial unique index prevents two active jobs for the same video. The worker claims
 work with `FOR UPDATE SKIP LOCKED`, so several workers can share the queue safely.
 
+The `companies` table also has `link_token` (unique HMAC token, `NULL` until
+`make_video_links.py` runs) and `video_opened` (integer seconds, default `0`).
+
 ### Status lifecycle
 
 ```
@@ -523,6 +534,40 @@ none ──(sidecar upload)──► pending ──► running ──► done
 
 The processed file is stored next to the original as `<name>_zoomed.webm`; its URL is written to
 `videos.processed_video_url` and served by `GET /media/<filename>`.
+
+## Shareable video player
+
+Generate the opaque links after videos exist. The token is
+`HMAC-SHA256(VIDEO_LINK_SECRET, str(company_id))`; the raw database id is never placed in
+the URL. The company id can only be recovered by trying candidates against the server, so
+neighbouring ids cannot be guessed from the link.
+
+```bash
+# local host, with the same DB_* values as the service
+VIDEO_LINK_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+VIDEO_BASE_URL=http://localhost:8000 python make_video_links.py
+
+# inside the Docker stack
+docker compose exec web python make_video_links.py --base-url http://localhost:8000
+docker compose exec web python make_video_links.py --company "ACME GmbH"
+docker compose exec web python make_video_links.py --force   # after rotating the secret
+```
+
+The script prints one `/watch?id=...` URL per company that has a row in `videos`. Existing
+tokens are kept unless `--force` is used; changing `VIDEO_LINK_SECRET` therefore requires
+`--force` to replace every token.
+
+`GET /watch?id=<token>` renders `templates/watch.html` with a native `<video controls>`
+element. The page:
+
+- sends actual playing time to `POST /watch_progress` on `ended` and on `pagehide` /
+  `beforeunload` (using `navigator.sendBeacon` with a `keepalive` fetch fallback);
+- does not count paused, buffering or seeking time;
+- shows the static `Try our Demo Shop` link after the `ended` event.
+
+The server accepts only finite, non-negative seconds, clamps values above 24 hours, ignores
+views of 5 seconds or less, and updates `companies.video_opened` with `GREATEST(...)` so the
+longest observed view wins. Unknown tokens return 404.
 
 ## Tests
 
@@ -548,6 +593,9 @@ RUN_DOCKER_TESTS=1 pytest -m docker           # full Docker stack (builds an iso
 - Address-entry tests cover the QWFV `val`/visible-text discrepancy, street-abbreviation matching,
   address merging that never overwrites non-empty columns, the company/video selection query,
   CLI/env validation and a real-Chromium address scenario with a fake QWFV DOM.
+- Shareable-player unit tests cover HMAC token generation, route registration, schema
+  columns, the native-video template and the end-screen link. The routes are also exercised
+  manually against the Docker/local web service (playback, 5-second threshold, GREATEST, 404).
 - The Docker tests build isolated projects: one on port `18080` (video + zoom worker) and one on
   `18081` (CSV import, re-import guarantees, enrichment in `ENRICH_MOCK=1` mode against a fixture
   website, statuses 0/5/1, token-log). Both are opt-in and tear down their volumes afterwards.
@@ -608,6 +656,9 @@ because they need a Docker daemon.
 | no QWFV service worker | expected for QWFV 1.0.0; the tool verifies the id through `Default/Preferences` and the DOM marker |
 | `Cannot connect to PostgreSQL` | start `docker compose up -d db web` and check `DB_HOST_PORT`/`DB_PORT`; compose publishes only on `127.0.0.1` |
 | `DEEPSEEK_API_KEY is not set` | put the key into `.env` next to `compose.yml`, or export it; `docker compose config` should show it under `enricher` |
+| `VIDEO_LINK_SECRET is not set` | add a long random value to `.env` (see `.env.example`) or export it before running `make_video_links.py` |
+| `/watch?id=...` returns 404 | the token is unknown or was replaced; regenerate links with `make_video_links.py --force` |
+| `/watch` returns 400 | the `id` query parameter is missing |
 | a company ends as `4 (ERROR)` | `docker compose run --rm enricher --company "<name>"` and read the HTTP/API message; the `impressum_url` already found is kept |
 | the enrichment seems to send the whole page | check the per-company `chars ... -> ...` line; if it says "under threshold", the page is simply short |
 | status `1` although the site has an Impressum | the link is probably rendered by JavaScript or named differently; the fallback is exact text or href matching |

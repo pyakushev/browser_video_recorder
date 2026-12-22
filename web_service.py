@@ -15,6 +15,8 @@ Endpoints:
     POST /videos/{id}/process       queue/re-queue zoom post-processing
     GET  /jobs/{id}                 zoom job status + processed URL
     POST /jobs/{id}/process         manual retry of a finished/failed job
+    GET  /watch?id=<token>          native HTML5 player for a shareable link
+    POST /watch_progress            longest watched time for a shareable link
     GET  /health                    liveness + database check
 Interactive API docs: http://<host>:<port>/docs
 
@@ -27,6 +29,8 @@ Configuration (environment variables, nothing is hard-coded):
     UPLOAD_DIR              where videos are stored (default ./uploads)
     MAX_UPLOAD_MB           upload size limit (default 500)
     MAX_SIDECAR_KB          zoom sidecar size limit (default 2048)
+    VIDEO_LINK_SECRET       required by make_video_links.py (never committed)
+    VIDEO_BASE_URL          base URL printed in shareable links
     FLASK_HOST, FLASK_PORT  only for `python web_service.py`
 
 Storage: videos and sidecars live in UPLOAD_DIR, metadata (company name, absolute
@@ -38,7 +42,9 @@ same image); the worker writes `videos.processed_video_url`. See README.md.
 """
 
 import hashlib
+import hmac
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -48,7 +54,7 @@ import uuid
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import psycopg2
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -84,6 +90,15 @@ MEDIA_TYPES = {
     ".mkv": "video/x-matroska",
     ".ogv": "video/ogg",
 }
+
+
+def link_token_for(company_id: int, secret: str) -> str:
+    """Opaque HMAC-SHA256 token for a company id (never contains the id itself)."""
+    return hmac.new(
+        str(secret).encode("utf-8"),
+        str(int(company_id)).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
@@ -469,6 +484,76 @@ def upload_video(
         "zoom_status": "pending" if job_id is not None else "none",
         "job_id": job_id,
     }
+
+
+@app.get("/watch", response_class=HTMLResponse)
+def watch(request: Request, id: Optional[str] = Query(None)) -> HTMLResponse:
+    """Render the native HTML5 player for an opaque company link token."""
+    token = (id or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="missing id parameter")
+
+    with db_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT c.id, c.company_name, v.video_url "
+            "FROM companies c JOIN videos v ON v.company_name = c.company_name "
+            "WHERE c.link_token = %s",
+            (token,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="link invalid or unknown")
+
+    video_url = str(row["video_url"])
+    suffix = Path(urlparse(video_url).path).suffix.lower()
+    mime_type = MEDIA_TYPES.get(suffix) or mimetypes.guess_type(video_url)[0] or "video/webm"
+    return templates.TemplateResponse(
+        request,
+        "watch.html",
+        {
+            "company_name": row["company_name"],
+            "video_url": video_url,
+            "mime_type": mime_type,
+            "token": token,
+        },
+    )
+
+
+@app.post("/watch_progress")
+async def watch_progress(request: Request) -> Dict[str, Any]:
+    """Record the longest playing time for a valid share link."""
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001 - malformed/empty body
+        raise HTTPException(status_code=400, detail="invalid JSON body") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+
+    token = str(payload.get("token") or "").strip()
+    if not token or len(token) > 256:
+        raise HTTPException(status_code=404, detail="link invalid or unknown")
+
+    try:
+        seconds = float(payload.get("seconds"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="seconds must be a number") from exc
+    if not math.isfinite(seconds) or seconds < 0:
+        raise HTTPException(status_code=400, detail="seconds must be a finite non-negative number")
+    seconds = min(seconds, 24 * 60 * 60)  # absurd values are clamped, not trusted
+
+    with db_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM companies WHERE link_token = %s", (token,))
+        if cur.fetchone() is None:
+            raise HTTPException(status_code=404, detail="link invalid or unknown")
+        if seconds <= 5:
+            return {"stored": False, "video_opened": None}
+        cur.execute(
+            "UPDATE companies SET video_opened = GREATEST(video_opened, %s), "
+            "updated_at = NOW() WHERE link_token = %s RETURNING video_opened",
+            (int(round(seconds)), token),
+        )
+        row = cur.fetchone()
+    return {"stored": True, "video_opened": int(row["video_opened"]) if row else None}
 
 
 @app.get("/get_video_url")

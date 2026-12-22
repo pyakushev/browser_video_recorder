@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ company_name }} — video</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    video { max-width: 100%; height: auto; display: block; }
+    #endscreen { margin-top: 16px; padding: 12px; border: 1px solid #ccc; }
+    #endscreen a { font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>{{ company_name }}</h1>
+
+  <video id="player" width="640" height="360" controls preload="metadata" playsinline>
+    <source src="{{ video_url }}" type="{{ mime_type }}">
+    Your browser does not support HTML5 video.
+  </video>
+
+  <div id="endscreen" hidden>
+    <a href="https://demo.magento.qaddress.com" target="_blank" rel="noopener">
+      Try our Demo Shop
+    </a>
+  </div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    var video = document.getElementById("player");
+    var endscreen = document.getElementById("endscreen");
+    var token = {{ token|tojson }};
+    var watched = 0;
+    var lastTs = null;
+
+    function startTimer() {
+      if (lastTs === null) lastTs = Date.now();
+    }
+
+    function stopTimer() {
+      if (lastTs !== null) {
+        watched += (Date.now() - lastTs) / 1000;
+        lastTs = null;
+      }
+    }
+
+    function report() {
+      stopTimer();
+      if (watched <= 0) return;
+      var payload = JSON.stringify({
+        token: token,
+        seconds: Math.round(watched * 10) / 10
+      });
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon(
+            "/watch_progress",
+            new Blob([payload], {type: "application/json"})
+          );
+        } else {
+          fetch("/watch_progress", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: payload,
+            keepalive: true
+          });
+        }
+      } catch (err) {
+        // Tracking must never break playback.
+      }
+    }
+
+    video.addEventListener("play", function () {
+      endscreen.hidden = true;
+      startTimer();
+    });
+    video.addEventListener("playing", startTimer);
+    video.addEventListener("pause", stopTimer);
+    video.addEventListener("waiting", stopTimer);
+    video.addEventListener("stalled", stopTimer);
+    video.addEventListener("seeking", stopTimer);
+    video.addEventListener("ended", function () {
+      stopTimer();
+      report();
+      endscreen.hidden = false;
+    });
+
+    window.addEventListener("pagehide", report);
+    window.addEventListener("beforeunload", report);
+  })();
+  </script>
+</body>
+</html>
